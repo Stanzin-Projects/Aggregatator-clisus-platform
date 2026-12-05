@@ -1,0 +1,42 @@
+{
+  "name": "envmart-app",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "lint": "oxlint",
+    "preview": "vite preview",
+    "server": "node server/index.js",
+    "test": "vitest run",
+    "migrate:pg": "node server/migrate-from-sqlite.mjs"
+  },
+  "dependencies": {
+    "@react-oauth/google": "^0.13.5",
+    "@tailwindcss/vite": "^4.3.3",
+    "border-beam": "^1.4.1",
+    "express": "^5.2.1",
+    "google-auth-library": "^11.3.2",
+    "lucide-react": "^1.47.0",
+    "motion": "^13.4.0",
+    "nodemailer": "^10.1.1",
+    "pg": "^8.23.1",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
+    "socket.io": "^4.8.4",
+    "socket.io-client": "^4.8.4",
+    "tailwindcss": "^4.3.3",
+    "web-push": "^3.6.7"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.7",
+    "@vitejs/plugin-react": "^6.1.1",
+    "oxlint": "^1.81.0",
+    "sharp": "^0.35.4",
+    "supertest": "^7.3.1",
+    "vite": "^8.3.0",
+    "vitest": "^5.0.5"
+  }
+}
