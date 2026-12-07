@@ -9,6 +9,7 @@ export default function ProductCard({ product, index = 0 }) {
   const { company } = useAuth();
   // Admins review the marketplace — no shopping controls in their view.
   const isAdmin = company?.role === "admin";
+  const isOwnListing = company?.role === "company" && product.companyId === company.id;
   const wished = wishlist.includes(product.id);
   // Live inventory from the seller's own listing: 0 = out of stock (cannot be
   // bought), a number = units left, null = the seller never declared a count.
@@ -121,6 +122,14 @@ export default function ProductCard({ product, index = 0 }) {
             className={`${action} border border-slate-200 text-slate-700 transition hover:border-slate-400 hover:bg-slate-50`}
           >
             View details
+          </button>
+        ) : isOwnListing ? (
+          <button
+            type="button"
+            disabled
+            className={`${action} border border-slate-200 bg-slate-100 text-slate-500`}
+          >
+            Your listing
           </button>
         ) : out ? (
           <button

@@ -97,7 +97,7 @@ contracts, do not fork styling per page:
 | `Header` | logo, search, account button, cart | signed-out, signed-in (name), search collapsed on mobile |
 | `MegaMenu` | category → subcategory flyout | open/closed, keyboard esc closes |
 | `MobileDrawer` | full-height nav | open/closed, focus trapped |
-| `CartDrawer` | line items, qty, subtotal, checkout CTA (CTA is demo-only until payments approved) | empty, filled, removing |
+| `CartDrawer` | line items, quantity, total and a checkout CTA that animates after the order API accepts the purchase | empty, filled, submitting, success receipt, server error |
 | `AuthModal` | register / login / OTP / Google | each step, loading, server error, resend cooldown |
 | `SellerHub` | product table + form | empty (no products), list, editing, saving, error |
 | `AdminPanel` | category tiles (pending / accepted / revoked / products) → single category list + verify/suspend, product pricing review | loading, empty, action pending, 403 |

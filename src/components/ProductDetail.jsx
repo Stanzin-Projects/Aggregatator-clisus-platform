@@ -85,6 +85,7 @@ export default function ProductDetail({ productId, products, apiProducts, onEnqu
   const active = Math.min(activeImg, Math.max(gallery.length - 1, 0));
 
   const wished = wishlist.includes(card.id);
+  const isOwnListing = company?.role === "company" && raw?.companyId === company.id;
   const description = raw?.description || STATIC_SPEC_NOTE;
 
   // Live stock declared by the seller (null = never declared, 0 = sold out).
@@ -286,7 +287,15 @@ export default function ProductDetail({ productId, products, apiProducts, onEnqu
           {/* actions — not for the admin account */}
           {!isAdmin && (
           <div className="mt-6 flex flex-wrap items-center gap-3">
-            {card.enquire ? (
+            {isOwnListing ? (
+              <button
+                type="button"
+                disabled
+                className="flex-1 cursor-not-allowed rounded-xl border border-slate-200 bg-slate-100 px-6 py-3 text-[14px] font-bold text-slate-500"
+              >
+                Your company listing
+              </button>
+            ) : card.enquire ? (
               <button
                 onClick={() => onEnquire(`Enquiry: ${card.name}`)}
                 className="flex-1 rounded-xl border-[1.5px] border-slate-900 px-6 py-3 text-[14px] font-bold text-slate-900 transition hover:bg-slate-50"

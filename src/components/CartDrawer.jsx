@@ -5,6 +5,7 @@ import { fmtINR, useStore } from "../store.jsx";
 import { useAuth } from "../auth.jsx";
 import { api } from "../lib/api.js";
 import { imgFallback } from "../data/ui.js";
+import DepotOrderButton from "./ui/DepotOrderButton.jsx";
 
 export default function CartDrawer({ open, onClose, products, onRequireSignIn }) {
   const { cart, setQty, removeFromCart, clearCart, total, showToast } = useStore();
@@ -12,6 +13,8 @@ export default function CartDrawer({ open, onClose, products, onRequireSignIn })
   // account — anonymous buyers are sent to the sign-in modal first.
   const { company } = useAuth();
   const [placing, setPlacing] = useState(false);
+  const [checkoutLocked, setCheckoutLocked] = useState(false);
+  const [checkoutError, setCheckoutError] = useState("");
   const [placed, setPlaced] = useState(null); // order receipt after a successful checkout
 
   // Reopening the drawer starts a fresh session — the previous receipt is gone.
@@ -19,32 +22,52 @@ export default function CartDrawer({ open, onClose, products, onRequireSignIn })
     if (!open) {
       setPlaced(null);
       setPlacing(false);
+      setCheckoutLocked(false);
+      setCheckoutError("");
     }
   }, [open]);
   const items = Object.entries(cart)
     .map(([id, qty]) => ({ product: products.find((p) => p.id === id), qty }))
     .filter((x) => x.product);
   const hasOutOfStock = items.some(({ product }) => product.stock === 0);
+  const hasOwnListing = items.some(
+    ({ product }) => company?.role === "company" && product.companyId === company.id
+  );
+  const checkoutBusy = placing || checkoutLocked;
 
   // Checkout: the server re-reads price and stock, decrements inventory for
   // every line in one transaction and returns the placed order. A 409 (stock
   // changed while we were here) is shown verbatim and the feed is refreshed.
   const checkout = async () => {
     if (!company) return onRequireSignIn?.();
-    if (placing || !items.length) return;
+    if (checkoutBusy || !items.length || hasOutOfStock || hasOwnListing) return null;
     setPlacing(true);
+    setCheckoutLocked(true);
+    setCheckoutError("");
     try {
       const d = await api.placeOrder(Object.entries(cart).map(([id, qty]) => ({ id, qty })));
-      setPlaced(d.order);
-      clearCart();
-      window.dispatchEvent(new Event("clisus:products-changed"));
-      showToast(`Order ${d.order.id.slice(0, 8).toUpperCase()} placed — ${d.order.totalDisplay}`);
-    } catch (e) {
-      showToast(e.message);
-      window.dispatchEvent(new Event("clisus:products-changed"));
+      return d.order;
     } finally {
       setPlacing(false);
     }
+  };
+
+  const completeCheckout = (order) => {
+    setPlaced(order);
+    setCheckoutLocked(false);
+    clearCart();
+    window.dispatchEvent(new Event("clisus:products-changed"));
+    showToast(`Order ${order.id.slice(0, 8).toUpperCase()} placed — ${order.totalDisplay}`);
+  };
+
+  const failCheckout = (error) => {
+    setCheckoutError(error?.message || "Could not place order. Please try again.");
+    setCheckoutLocked(false);
+    window.dispatchEvent(new Event("clisus:products-changed"));
+  };
+
+  const closeDrawer = () => {
+    if (!checkoutBusy) onClose();
   };
 
   return (
@@ -56,7 +79,7 @@ export default function CartDrawer({ open, onClose, products, onRequireSignIn })
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm"
-            onClick={onClose}
+            onClick={closeDrawer}
           />
           <motion.aside
             initial={{ x: "100%" }}
@@ -70,7 +93,12 @@ export default function CartDrawer({ open, onClose, products, onRequireSignIn })
                 <ShoppingBag size={18} /> Your Cart
                 {items.length > 0 && <span className="rounded-full bg-eco-100 px-2 py-0.5 text-[11px] font-bold text-eco-700">{items.length} item{items.length > 1 ? "s" : ""}</span>}
               </h3>
-              <button onClick={onClose} aria-label="Close cart" className="rounded-lg p-2 hover:bg-slate-100">
+              <button
+                onClick={closeDrawer}
+                aria-label="Close cart"
+                disabled={checkoutBusy}
+                className="rounded-lg p-2 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+              >
                 <X size={20} />
               </button>
             </div>
@@ -87,7 +115,7 @@ export default function CartDrawer({ open, onClose, products, onRequireSignIn })
                   <p className="mt-1 max-w-56 text-[12.5px] text-muted">
                     Add EHS, solar &amp; climate equipment from any marketplace to get started.
                   </p>
-                  <button onClick={onClose} className="mt-5 rounded-xl bg-slate-950 px-5 py-2.5 text-[13px] font-bold text-white hover:bg-slate-800">
+                  <button onClick={closeDrawer} className="mt-5 rounded-xl bg-slate-950 px-5 py-2.5 text-[13px] font-bold text-white hover:bg-slate-800">
                     Continue Browsing
                   </button>
                 </div>
@@ -111,14 +139,19 @@ export default function CartDrawer({ open, onClose, products, onRequireSignIn })
                       </p>
                       <div className="mt-2 flex items-center justify-between">
                         <div className="flex items-center gap-2 rounded-lg border border-slate-200 px-1.5 py-1">
-                          <button onClick={() => setQty(product.id, -1)} aria-label="Decrease" className="rounded p-0.5 text-slate-900 hover:bg-slate-100">
+                          <button
+                            onClick={() => setQty(product.id, -1)}
+                            aria-label="Decrease"
+                            disabled={checkoutBusy}
+                            className="rounded p-0.5 text-slate-900 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
                             <Minus size={13} />
                           </button>
                           <span className="min-w-5 text-center text-[13px] font-bold">{qty}</span>
                           <button
                             onClick={() => setQty(product.id, 1)}
                             aria-label="Increase"
-                            disabled={typeof product.stock === "number" && qty >= product.stock}
+                            disabled={checkoutBusy || (typeof product.stock === "number" && qty >= product.stock)}
                             className="rounded p-0.5 text-slate-900 hover:bg-slate-100 disabled:cursor-not-allowed disabled:text-slate-300 disabled:hover:bg-transparent"
                           >
                             <Plus size={13} />
@@ -127,7 +160,12 @@ export default function CartDrawer({ open, onClose, products, onRequireSignIn })
                         <p className="text-[14px] font-extrabold tracking-tight text-slate-950">
                           {product.enquire ? product.price : fmtINR(parseFloat(product.price.replace(/[₹,]/g, "")) * qty)}
                         </p>
-                        <button onClick={() => removeFromCart(product.id)} aria-label="Remove" className="rounded-lg p-1.5 text-slate-300 transition hover:bg-rose-50 hover:text-rose-500">
+                        <button
+                          onClick={() => removeFromCart(product.id)}
+                          aria-label="Remove"
+                          disabled={checkoutBusy}
+                          className="rounded-lg p-1.5 text-slate-300 transition hover:bg-rose-50 hover:text-rose-500 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
                           <Trash2 size={15} />
                         </button>
                       </div>
@@ -144,6 +182,16 @@ export default function CartDrawer({ open, onClose, products, onRequireSignIn })
                     One or more items are out of stock — remove them to continue.
                   </p>
                 )}
+                {hasOwnListing && (
+                  <p className="rounded-xl bg-amber-50 px-3 py-2 text-[12px] font-bold text-amber-800">
+                    Companies can only order products from other companies. Remove your own listing to continue.
+                  </p>
+                )}
+                {checkoutError && (
+                  <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-[12px] font-bold text-red-600">
+                    {checkoutError}
+                  </p>
+                )}
                 {!company && (
                   <p className="rounded-xl border border-forest-200 bg-forest-50/70 px-3 py-2.5 text-[12.5px] font-semibold leading-relaxed text-forest-950">
                     <b>Register if you want to buy.</b> Sign in or create a free account to complete this order —
@@ -158,13 +206,25 @@ export default function CartDrawer({ open, onClose, products, onRequireSignIn })
                   <span className="font-bold text-slate-950">Total</span>
                   <span className="font-extrabold tracking-tight text-slate-950">{fmtINR(total)}</span>
                 </div>
-                <button
-                  onClick={checkout}
-                  disabled={placing || hasOutOfStock}
-                  className="w-full rounded-xl bg-slate-950 py-3.5 text-[14px] font-bold text-white transition hover:bg-slate-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  {placing ? "Placing order…" : company ? `Place Order · ${fmtINR(total)}` : "Sign in to Checkout"}
-                </button>
+                {company ? (
+                  <DepotOrderButton
+                    className="max-w-none"
+                    label={`Place Order · ${fmtINR(total)}`}
+                    doneLabel="Order placed"
+                    doneMessage="Order placed. It is awaiting Clisus verification."
+                    onOrder={checkout}
+                    onOrderComplete={completeCheckout}
+                    onOrderError={failCheckout}
+                    disabled={checkoutBusy || hasOutOfStock || hasOwnListing}
+                  />
+                ) : (
+                  <button
+                    onClick={checkout}
+                    className="w-full rounded-xl bg-slate-950 py-3.5 text-[14px] font-bold text-white transition hover:bg-slate-800 active:scale-[0.99]"
+                  >
+                    Sign in to Checkout
+                  </button>
+                )}
                 <p className="flex items-center justify-center gap-1.5 text-[11px] text-muted">
                   <ShieldCheck size={13} className="text-eco-500" /> Escrow-protected payment · GST invoice included
                 </p>

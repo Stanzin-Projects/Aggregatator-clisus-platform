@@ -424,6 +424,7 @@ export default function App() {
     () =>
       apiProducts.map((p) => ({
         id: p.id,
+        companyId: p.companyId,
         name: p.name,
         cat: p.category,
         price: p.priceDisplay,
