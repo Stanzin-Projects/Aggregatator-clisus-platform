@@ -24,6 +24,7 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import request from "supertest";
 import { Pool } from "pg";
 import { app, pool, resetRateLimits, scryptHash } from "../server/index.js";
+import { approveGstCompanyFixture } from "./gst-test-helpers.js";
 
 // Signup signs the account in immediately in this suite (no emailed OTP).
 process.env.OTP_ENABLED = "0";
@@ -101,7 +102,7 @@ async function newCompany() {
   await c.get("/api/auth/me"); // primes the csrf cookie, like the SPA does
   const r = await c.post("/api/auth/register", REG());
   expect(r.status).toBe(201);
-  await pool.query("UPDATE companies SET verified = 1 WHERE email = $1", [r.body.company.email]);
+  await approveGstCompanyFixture(pool, r.body.company.id);
   return c;
 }
 

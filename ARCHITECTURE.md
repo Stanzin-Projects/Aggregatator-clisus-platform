@@ -149,6 +149,7 @@ the request header on every mutating route.
 | Authenticated | `requireAuth` → 401 |
 | Admin | `requireAdmin` (`role === 'admin'`) → 403 |
 | Row ownership | `WHERE id = $1 AND company_id = $session` → 404 if absent (no existence leak) |
+| Seller without current company/GST approval | cannot publish products, receive orders, or submit seller quotations; public feed and order/RFQ queries exclude the company |
 | Suspended seller | filtered out of the public feed query; login returns 403 |
 | Rate/lockout | per-IP limiters + 5 bad passwords ⇒ 15-min account lock |
 
@@ -169,6 +170,7 @@ UI gating (hiding `#/admin`) is convenience only and never a control.
 |---|---|---|
 | SMTP / Resend | Outbound OTP email | Fail the login request safely; **never** log or return the code |
 | Google OAuth (JWKS + token verify) | Inbound sign-in | 401 on any verification failure; 503 when unconfigured |
+| Authorized GST registration API | Backend-only GSTIN lookup | HTTPS + server-only Bearer key; timeouts/incomplete responses are unavailable, never verified. Provider-specific formats map to the normalized service contract. Manual admin verification remains available |
 | Google Fonts | Inbound stylesheet | System-font fallback in `--font-sans` |
 
 No webhooks in MVP. **No AI/LLM components are required** — nothing in the product needs
@@ -189,6 +191,8 @@ Read from `clisus-app/.env` (gitignored; minimal built-in parser, no dotenv depe
 | `SMTP_HOST/PORT/SECURE/USER/PASS`, `EMAIL_FROM` | Mail transport | For real OTP email |
 | `RESEND_API_KEY` | Fallback transport | Optional |
 | `GOOGLE_CLIENT_ID` | Google sign-in | Optional (503 when absent) |
+| `GST_VERIFICATION_API_URL` / `GST_VERIFICATION_API_KEY` | Authorized GST provider endpoint and backend credential | Optional; automatic verification unavailable until configured |
+| `GST_VERIFICATION_TIMEOUT_MS` | GST API timeout (default 8000 ms, bounded to 1–30 s) | Optional |
 
 Reserved: `VITEST` selects test behaviour. **Never hardcode a secret; never print one.**
 

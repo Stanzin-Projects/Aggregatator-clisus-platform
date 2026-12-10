@@ -16,6 +16,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import request from "supertest";
 import { io as ioClient } from "socket.io-client";
 import { app, pool, resetRateLimits, scryptHash } from "../server/index.js";
+import { approveGstCompanyFixture } from "./gst-test-helpers.js";
 import { initRealtime, closeRealtime } from "../server/realtime.js";
 import { createPushService } from "../server/push.js";
 
@@ -88,7 +89,7 @@ async function newCompany({ verify = true } = {}) {
   await c.get("/api/auth/me");
   const r = await c.post("/api/auth/register", REG());
   expect(r.status).toBe(201);
-  if (verify) await pool.query("UPDATE companies SET verified = 1 WHERE id = $1", [r.body.company.id]);
+  if (verify) await approveGstCompanyFixture(pool, r.body.company.id);
   return { client: c, company: r.body.company };
 }
 

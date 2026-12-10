@@ -26,6 +26,10 @@ const ROLE_ICON = { admin: ShieldCheck, company: Store, buyer: UserRound };
 
 const initialForm = (c) => ({
   name: c.name || "",
+  gstin: c.gstin || "",
+  gstLegalName: c.gstLegalName || "",
+  gstTradeName: c.gstTradeName || "",
+  gstAddress: c.gstAddress || "",
   phone: c.phone || "",
   city: c.city || "",
   sector: c.sector || "",
@@ -164,6 +168,11 @@ function ProfileCard({ company, saveProfile }) {
       <p className="mt-0.5 text-[12px] text-muted">
         Shown on your {company.role === "company" ? "listings and enquiries" : "account and enquiries"}.
       </p>
+      {company.role === "company" && (
+        <p className="mt-2 text-[12px] font-semibold text-amber-800">
+          Changing GST registration details resets GST verification and company approval.
+        </p>
+      )}
 
       <div className="mt-5 flex flex-wrap items-center gap-4">
         <div className="relative">
@@ -216,6 +225,26 @@ function ProfileCard({ company, saveProfile }) {
           Name
           <input className={inputCls} value={form.name} onChange={set("name")} maxLength={120} required />
         </label>
+        {company.role === "company" && (
+          <>
+            <label className={labelCls}>
+              GSTIN
+              <input className={inputCls} value={form.gstin} onChange={set("gstin")} maxLength={15} />
+            </label>
+            <label className={labelCls}>
+              Legal business name
+              <input className={inputCls} value={form.gstLegalName} onChange={set("gstLegalName")} maxLength={200} />
+            </label>
+            <label className={labelCls}>
+              Trade name
+              <input className={inputCls} value={form.gstTradeName} onChange={set("gstTradeName")} maxLength={200} />
+            </label>
+            <label className={`${labelCls} sm:col-span-2`}>
+              Registered business address
+              <textarea className={`${inputCls} min-h-[72px] resize-y`} value={form.gstAddress} onChange={set("gstAddress")} maxLength={1000} />
+            </label>
+          </>
+        )}
         <label className={labelCls}>
           Phone
           <input className={inputCls} value={form.phone} onChange={set("phone")} maxLength={32} placeholder="+91 98XXXXXX21" />

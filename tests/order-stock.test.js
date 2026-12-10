@@ -20,6 +20,7 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import request from "supertest";
 import { Pool } from "pg";
 import { app, pool, resetRateLimits } from "../server/index.js";
+import { approveGstCompanyFixture } from "./gst-test-helpers.js";
 
 // Signup signs the account in immediately in this suite (no emailed OTP).
 process.env.OTP_ENABLED = "0";
@@ -101,7 +102,7 @@ async function newClient(label) {
   const r = await c.post("/api/auth/register", REG(label));
   expect(r.status).toBe(201);
   // Approved seller — admin acceptance is setup, not the behaviour under test.
-  await pool.query("UPDATE companies SET verified = 1 WHERE email = $1", [r.body.company.email]);
+  await approveGstCompanyFixture(pool, r.body.company.id);
   return c;
 }
 

@@ -6,6 +6,9 @@ import {
   BellRing,
   Building2,
   Check,
+  ClipboardList,
+  ExternalLink,
+  FileText,
   History,
   LayoutDashboard,
   Loader2,
@@ -21,6 +24,7 @@ import {
   Trash2,
   Users,
   XCircle,
+  RotateCw,
 } from "lucide-react";
 import { api } from "../lib/api.js";
 import { useAuth } from "../auth.jsx";
@@ -142,7 +146,49 @@ function Avatar({ name, url }) {
   );
 }
 
-function CompanyCard({ c, busy, onVerify }) {
+function CompanyCard({ c, busy, onDecision, onVerifyGstin, onManual, onHistory }) {
+  const [manualOpen, setManualOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [history, setHistory] = useState(null);
+  const [historyError, setHistoryError] = useState(null);
+  const [manual, setManual] = useState({
+    outcome: "verified",
+    officialGstin: "",
+    legalName: "",
+    tradeName: "",
+    address: "",
+    registrationDate: "",
+    notes: "",
+    reason: "",
+  });
+  const [decisionReason, setDecisionReason] = useState("");
+  const statusLabels = {
+    pending: "Manual verification pending",
+    verified: "GSTIN verified",
+    manual_verified: "GSTIN manually verified",
+    invalid: "GSTIN invalid",
+    inactive: "GST registration inactive/cancelled",
+    unavailable: "Verification service unavailable",
+    mismatch: "Details mismatch — admin review",
+  };
+  const official = c.gstOfficialDetails || {};
+  const date = (timestamp) => timestamp
+    ? new Date(timestamp).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })
+    : "Not verified";
+  const updateManual = (key) => (event) => setManual((current) => ({ ...current, [key]: event.target.value }));
+  const toggleHistory = async () => {
+    if (!historyOpen && history === null) {
+      try {
+        const result = await onHistory(c.id);
+        setHistory(result.history);
+        setHistoryError(null);
+      } catch (error) {
+        setHistory([]);
+        setHistoryError(error.message);
+      }
+    }
+    setHistoryOpen((open) => !open);
+  };
   return (
     <div className="adm-card adm-company">
       <div className="adm-company-main">
@@ -153,83 +199,102 @@ function CompanyCard({ c, busy, onVerify }) {
             <Mail size={12} aria-hidden="true" />
             <span>{c.email}</span>
           </p>
-          {/* one tidy meta rail: every value truncates instead of pushing the row */}
           <div className="adm-meta">
-            {c.phone && (
-              <a href={`tel:${c.phone}`}>
-                <Phone size={12} aria-hidden="true" /> <span>{c.phone}</span>
-              </a>
-            )}
-            {c.city && (
-              <span>
-                <MapPin size={12} aria-hidden="true" /> <span>{c.city}</span>
-              </span>
-            )}
+            {c.phone && <a href={`tel:${c.phone}`}><Phone size={12} aria-hidden="true" /> <span>{c.phone}</span></a>}
+            {c.city && <span><MapPin size={12} aria-hidden="true" /> <span>{c.city}</span></span>}
             {c.sector && <span>{c.sector}</span>}
-            <span>
-              <Package size={12} aria-hidden="true" /> {c.productCount} product
-              {c.productCount === 1 ? "" : "s"}
-              {c.approvedProductCount != null ? ` · ${c.approvedProductCount} live` : ""}
-              {c.pendingProductCount ? ` · ${c.pendingProductCount} awaiting review` : ""}
-            </span>
-            {c.orderCount != null && (
-              <span>
-                <ShoppingCart size={12} aria-hidden="true" /> {c.orderCount} order
-                {c.orderCount === 1 ? "" : "s"} received
-              </span>
-            )}
+            <span><Package size={12} aria-hidden="true" /> {c.productCount} products · {c.approvedProductCount || 0} live</span>
+            {c.orderCount != null && <span><ShoppingCart size={12} aria-hidden="true" /> {c.orderCount} orders received</span>}
             <span>Joined {new Date(c.createdAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}</span>
-            {c.gstin && <span className="adm-mono">GSTIN {c.gstin}</span>}
           </div>
+          <div className="mt-3 grid gap-1 text-[12px] text-slate-700">
+            <p><b>Submitted GSTIN:</b> <span className="adm-mono">{c.gstin || "Not supplied"}</span></p>
+            <p><b>GST document:</b> {c.gstDocumentStatus || (c.hasGstCertificate ? "uploaded" : "missing")}</p>
+            <p><b>GST verification:</b> {statusLabels[c.gstVerificationStatus] || c.gstVerificationStatus || "Manual verification pending"}{c.gstVerificationMethod ? ` · ${c.gstVerificationMethod}` : ""}</p>
+            <p><b>Registration status:</b> {c.gstRegistrationStatus || "Unknown"}</p>
+            <p><b>Submitted legal name:</b> {c.gstLegalName || c.name}</p>
+            <p><b>Submitted trade name:</b> {c.gstTradeName || "Not supplied"}</p>
+            <p><b>Submitted address:</b> {c.gstAddress || "Not supplied"}</p>
+            <p><b>Official legal name:</b> {official.legalName || "Not available"}</p>
+            <p><b>Official trade name:</b> {official.tradeName || "Not available"}</p>
+            <p><b>Registration date:</b> {official.registrationDate || "Not available"}</p>
+            <p><b>Registered address:</b> {official.address || "Not available"}</p>
+            <p><b>Name match:</b> {c.gstMatchResults?.legalName == null ? "Not compared" : c.gstMatchResults.legalName ? "Match" : "Mismatch"}</p>
+            <p><b>Trade name match:</b> {c.gstMatchResults?.tradeName == null ? "Not compared" : c.gstMatchResults.tradeName ? "Match" : "Mismatch"}</p>
+            <p><b>Address match:</b> {c.gstMatchResults?.address == null ? "Not compared" : c.gstMatchResults.address ? "Match" : "Mismatch"}</p>
+            <p><b>Last verification:</b> {date(c.gstVerifiedAt)}</p>
+            <p><b>Approval:</b> {c.companyApprovalStatus || "pending"}{c.companyApprovalReason ? ` · ${c.companyApprovalReason}` : ""}</p>
+            {c.gstRejectionReason && <p className="font-semibold text-red-700"><b>Verification reason:</b> {c.gstRejectionReason}</p>}
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {c.hasGstCertificate ? (
+              <a className="adm-btn adm-btn-quiet" href={api.adminGstCertificateUrl(c.id)} target="_blank" rel="noopener noreferrer">
+                <FileText aria-hidden="true" /> View certificate{c.gstCertificateName ? ` · ${c.gstCertificateName}` : ""}
+              </a>
+            ) : <span className="adm-pill" data-state="danger">Certificate missing</span>}
+            <a className="adm-btn adm-btn-quiet" href="https://services.gst.gov.in/services/quicklinks/searchtxp" target="_blank" rel="noopener noreferrer">
+              <ExternalLink aria-hidden="true" /> Official GST taxpayer search
+            </a>
+            <button type="button" className="adm-btn adm-btn-quiet" onClick={toggleHistory}>
+              <History aria-hidden="true" /> {historyOpen ? "Hide audit history" : "Audit history"}
+            </button>
+          </div>
+          {historyOpen && (
+            <div className="mt-3 rounded-xl bg-white/70 p-3 text-[11.5px]">
+              {historyError && <p role="alert" className="text-red-700">{historyError}</p>}
+              {!historyError && !history?.length ? <p>No verification or approval events recorded.</p> : history?.map((event) => (
+                <p key={event.id} className="border-b border-slate-200 py-1.5 last:border-0">
+                  {date(event.createdAt)} · {event.eventType} · {event.status || "—"} · {event.method || "admin"} · actor {event.actorId || "removed"}
+                  {event.notes ? ` · ${event.notes}` : ""}
+                  {event.reason ? ` · reason: ${event.reason}` : ""}
+                </p>
+              ))}
+            </div>
+          )}
         </div>
       </div>
       <div className="adm-company-actions">
-        {c.suspended ? (
-          <>
-            <span className="adm-pill" data-state="danger">
-              <XCircle aria-hidden="true" /> Revoked
-            </span>
-            <button
-              disabled={busy}
-              onClick={() => onVerify(c.id, false, false)}
-              className="adm-btn adm-btn-primary"
-            >
-              {busy ? <Loader2 className="adm-spin" aria-hidden="true" /> : <BadgeCheck aria-hidden="true" />}{" "}
-              Restore
+        {c.verified && !c.suspended && <span className="adm-pill" data-state="ok"><BadgeCheck aria-hidden="true" /> Approved</span>}
+        {c.suspended && <span className="adm-pill" data-state="danger"><XCircle aria-hidden="true" /> Rejected</span>}
+        <button type="button" disabled={busy} onClick={() => onVerifyGstin(c.id)} className="adm-btn adm-btn-primary">
+          {busy ? <Loader2 className="adm-spin" aria-hidden="true" /> : <RotateCw aria-hidden="true" />}
+          {c.gstVerifiedAt ? "Retry GSTIN verification" : "Verify GSTIN"}
+        </button>
+        <button type="button" disabled={busy || c.companyApprovalStatus === "approved"} onClick={() => onDecision(c.id, "approved")} className="adm-btn adm-btn-quiet">
+          <BadgeCheck aria-hidden="true" /> Approve company
+        </button>
+        <label className="grid gap-1 text-[11px] font-semibold">
+          Decision reason
+          <input value={decisionReason} onChange={(event) => setDecisionReason(event.target.value)} maxLength={1000} className="rounded-lg border border-slate-300 px-2 py-1.5" />
+        </label>
+        <button type="button" disabled={busy || !decisionReason.trim()} onClick={() => onDecision(c.id, "rejected", decisionReason)} className="adm-btn adm-btn-quiet">
+          <XCircle aria-hidden="true" /> Reject company
+        </button>
+        <button type="button" disabled={busy || !decisionReason.trim()} onClick={() => onDecision(c.id, "correction_requested", decisionReason)} className="adm-btn adm-btn-quiet">
+          <ClipboardList aria-hidden="true" /> Request corrected documents
+        </button>
+        <details open={manualOpen} onToggle={(event) => setManualOpen(event.currentTarget.open)} className="w-full">
+          <summary className="cursor-pointer py-2 font-bold">Record manual verification</summary>
+          <div className="grid gap-2">
+            <p className="text-[11px]">Search the GSTIN in the <a className="underline" href="https://services.gst.gov.in/services/quicklinks/searchtxp" target="_blank" rel="noopener noreferrer">official GST taxpayer search</a>, then record what it shows. This is a manual decision, not an API lookup.</p>
+            <select aria-label="Manual verification outcome" value={manual.outcome} onChange={updateManual("outcome")} className="rounded-lg border border-slate-300 px-2 py-2">
+              <option value="verified">Registration active and details match</option>
+              <option value="invalid">GSTIN invalid</option>
+              <option value="inactive">Inactive/cancelled</option>
+              <option value="mismatch">Details mismatch</option>
+            </select>
+            <input aria-label="GSTIN from official search" placeholder="GSTIN shown by official search" value={manual.officialGstin} onChange={updateManual("officialGstin")} maxLength={15} className="rounded-lg border border-slate-300 px-2 py-2" />
+            <input aria-label="Official legal business name" placeholder="Official legal business name" value={manual.legalName} onChange={updateManual("legalName")} maxLength={200} className="rounded-lg border border-slate-300 px-2 py-2" />
+            <input aria-label="Official trade name" placeholder="Official trade name (if available)" value={manual.tradeName} onChange={updateManual("tradeName")} maxLength={200} className="rounded-lg border border-slate-300 px-2 py-2" />
+            <textarea aria-label="Official registered address" placeholder="Official registered address (if available)" value={manual.address} onChange={updateManual("address")} maxLength={1000} className="rounded-lg border border-slate-300 px-2 py-2" />
+            <input aria-label="Registration date" placeholder="Registration date (if available)" value={manual.registrationDate} onChange={updateManual("registrationDate")} maxLength={40} className="rounded-lg border border-slate-300 px-2 py-2" />
+            <textarea aria-label="Manual verification notes" placeholder="Notes from the official search (required)" value={manual.notes} onChange={updateManual("notes")} maxLength={2000} className="rounded-lg border border-slate-300 px-2 py-2" />
+            {manual.outcome !== "verified" && <textarea aria-label="Manual verification rejection reason" placeholder="Rejection reason (required)" value={manual.reason} onChange={updateManual("reason")} maxLength={1000} className="rounded-lg border border-slate-300 px-2 py-2" />}
+            <button type="button" disabled={busy} onClick={() => onManual(c.id, manual)} className="adm-btn adm-btn-quiet">
+              Record manual outcome
             </button>
-          </>
-        ) : c.verified ? (
-          <>
-            <span className="adm-pill" data-state="ok">
-              <BadgeCheck aria-hidden="true" /> Verified
-            </span>
-            <button
-              disabled={busy}
-              onClick={() => onVerify(c.id, false, true)}
-              className="adm-btn adm-btn-quiet"
-            >
-              <XCircle aria-hidden="true" /> Revoke
-            </button>
-          </>
-        ) : (
-          <>
-            <button
-              disabled={busy}
-              onClick={() => onVerify(c.id, true, false)}
-              className="adm-btn adm-btn-primary"
-            >
-              {busy ? <Loader2 className="adm-spin" aria-hidden="true" /> : <BadgeCheck aria-hidden="true" />}{" "}
-              Accept
-            </button>
-            <button
-              disabled={busy}
-              onClick={() => onVerify(c.id, false, true)}
-              className="adm-btn adm-btn-quiet"
-            >
-              <XCircle aria-hidden="true" /> Reject
-            </button>
-          </>
-        )}
+          </div>
+        </details>
       </div>
     </div>
   );
@@ -491,17 +556,28 @@ export default function AdminPanel({ onOpenAuth }) {
     return () => clearTimeout(t);
   }, [isAdmin, notifVersion, load]);
 
-  const onVerify = async (id, verified, suspended) => {
+  const reviewCompany = async (id, action, reason) => {
     setBusyId(id);
     try {
-      await api.verifyCompany(id, verified, suspended);
-      load();
+      await api.adminCompanyDecision(id, action, reason);
+      await load();
+      showToast(action === "approved" ? "Company approved" : action === "rejected" ? "Company rejected" : "Company review updated");
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const verifyGstin = async (id) => {
+    setBusyId(id);
+    try {
+      const { verification } = await api.adminVerifyGstin(id);
+      await load();
       showToast(
-        verified
-          ? "Company accepted — verified badge granted"
-          : suspended
-            ? "Company rejected — access revoked, products hidden"
-            : "Company returned to pending review",
+        verification.status === "unavailable"
+          ? "GST verification service unavailable — manual verification is available"
+          : `GST verification result: ${verification.status}`,
       );
     } catch (e) {
       setError(e.message);
@@ -509,6 +585,21 @@ export default function AdminPanel({ onOpenAuth }) {
       setBusyId(null);
     }
   };
+
+  const recordManualVerification = async (id, details) => {
+    setBusyId(id);
+    try {
+      const { verification } = await api.adminManualGstVerification(id, details);
+      await load();
+      showToast(`Manual GST verification recorded: ${verification.status}`);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const loadGstHistory = (id) => api.adminGstVerificationHistory(id);
 
   // ---- account deletion decisions ----
   // The server emails the owner first; an approval then deletes the account.
@@ -646,8 +737,8 @@ export default function AdminPanel({ onOpenAuth }) {
   }
 
   const all = companies || [];
-  const pending = all.filter((c) => !c.verified && !c.suspended);
-  const verified = all.filter((c) => c.verified && !c.suspended);
+  const pending = all.filter((c) => c.companyApprovalStatus !== "approved" && !c.suspended);
+  const verified = all.filter((c) => c.companyApprovalStatus === "approved" && !c.suspended);
   const revoked = all.filter((c) => c.suspended);
   const prodList = products || [];
   const pendingProducts = prodList.filter((p) => p.approvalStatus === "pending");
@@ -865,7 +956,7 @@ export default function AdminPanel({ onOpenAuth }) {
                     ) : (
                       <div className="adm-rows">
                         {all.map((c) => (
-                          <CompanyCard key={c.id} c={c} busy={busyId === c.id} onVerify={onVerify} />
+                          <CompanyCard key={c.id} c={c} busy={busyId === c.id} onDecision={reviewCompany} onVerifyGstin={verifyGstin} onManual={recordManualVerification} onHistory={loadGstHistory} />
                         ))}
                       </div>
                     )}
@@ -941,7 +1032,7 @@ export default function AdminPanel({ onOpenAuth }) {
                     ) : (
                       <div className="adm-rows">
                         {pending.map((c) => (
-                          <CompanyCard key={c.id} c={c} busy={busyId === c.id} onVerify={onVerify} />
+                          <CompanyCard key={c.id} c={c} busy={busyId === c.id} onDecision={reviewCompany} onVerifyGstin={verifyGstin} onManual={recordManualVerification} onHistory={loadGstHistory} />
                         ))}
                       </div>
                     )}
@@ -961,7 +1052,7 @@ export default function AdminPanel({ onOpenAuth }) {
                     ) : (
                       <div className="adm-rows">
                         {verified.map((c) => (
-                          <CompanyCard key={c.id} c={c} busy={busyId === c.id} onVerify={onVerify} />
+                          <CompanyCard key={c.id} c={c} busy={busyId === c.id} onDecision={reviewCompany} onVerifyGstin={verifyGstin} onManual={recordManualVerification} onHistory={loadGstHistory} />
                         ))}
                       </div>
                     )}
@@ -981,7 +1072,7 @@ export default function AdminPanel({ onOpenAuth }) {
                     ) : (
                       <div className="adm-rows">
                         {revoked.map((c) => (
-                          <CompanyCard key={c.id} c={c} busy={busyId === c.id} onVerify={onVerify} />
+                          <CompanyCard key={c.id} c={c} busy={busyId === c.id} onDecision={reviewCompany} onVerifyGstin={verifyGstin} onManual={recordManualVerification} onHistory={loadGstHistory} />
                         ))}
                       </div>
                     )}

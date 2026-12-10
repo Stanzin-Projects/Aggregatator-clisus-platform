@@ -17,6 +17,7 @@ import crypto from "node:crypto";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import request from "supertest";
 import { app, pool, resetRateLimits, scryptHash } from "../server/index.js";
+import { approveGstCompanyFixture } from "./gst-test-helpers.js";
 
 process.env.OTP_ENABLED = "0";
 
@@ -83,7 +84,7 @@ async function newCompany({ verified = true } = {}) {
   await c.get("/api/auth/me");
   const r = await c.post("/api/auth/register", REG());
   expect(r.status).toBe(201);
-  if (verified) await pool.query("UPDATE companies SET verified = 1 WHERE id = $1", [r.body.company.id]);
+  if (verified) await approveGstCompanyFixture(pool, r.body.company.id);
   return { client: c, company: r.body.company };
 }
 

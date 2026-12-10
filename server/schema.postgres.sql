@@ -29,6 +29,45 @@ ALTER TABLE companies ADD COLUMN IF NOT EXISTS suspended SMALLINT NOT NULL DEFAU
 -- GST registration certificate collected at signup. Only {name, type} live
 -- here; the file itself stays on disk outside the public uploads directory.
 ALTER TABLE companies ADD COLUMN IF NOT EXISTS gst_certificate JSONB;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS gst_legal_name TEXT;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS gst_trade_name TEXT;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS gst_address TEXT;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS gst_document_status TEXT NOT NULL DEFAULT 'missing';
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS gst_verification_status TEXT NOT NULL DEFAULT 'pending';
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS gst_verification_method TEXT;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS gst_registration_status TEXT;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS gst_official_details JSONB;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS gst_match_results JSONB;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS gst_verified_at BIGINT;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS gst_verified_by TEXT REFERENCES companies(id) ON DELETE SET NULL;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS gst_verification_notes TEXT;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS gst_rejection_reason TEXT;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS company_approval_status TEXT NOT NULL DEFAULT 'pending';
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS company_approval_reason TEXT;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS company_approved_at BIGINT;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS company_approved_by TEXT REFERENCES companies(id) ON DELETE SET NULL;
+
+-- Existing admin-approved accounts keep their existing approval decision;
+-- new registrations and newly created verification rows remain pending.
+UPDATE companies SET company_approval_status = 'approved'
+ WHERE verified = 1 AND company_approval_status = 'pending';
+UPDATE companies SET gst_document_status = CASE WHEN gst_certificate IS NULL THEN 'missing' ELSE 'uploaded' END
+ WHERE gst_document_status = 'missing' AND gst_certificate IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS gst_verification_events (
+  id            TEXT PRIMARY KEY,
+  company_id    TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  actor_id      TEXT REFERENCES companies(id) ON DELETE SET NULL,
+  event_type    TEXT NOT NULL,
+  method        TEXT,
+  status        TEXT,
+  notes         TEXT,
+  reason        TEXT,
+  result_json   JSONB,
+  created_at    BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gst_verification_events_company
+  ON gst_verification_events(company_id, created_at DESC);
 
 -- Profile photo for every role (admin, company, buyer): only the public path
 -- lives here, the image itself is a file under server/uploads/avatars/.

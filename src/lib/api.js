@@ -184,6 +184,18 @@ export const api = {
   adminClearNotifications: () => request("/api/admin/notifications", { method: "DELETE" }),
   verifyCompany: (id, verified, suspended = false) =>
     request(`/api/admin/companies/${encodeURIComponent(id)}/verify`, { method: "POST", body: { verified, suspended } }),
+  adminCompanyDecision: (id, action, reason) =>
+    request(`/api/admin/companies/${encodeURIComponent(id)}/decision`, {
+      method: "POST",
+      body: { action, ...(reason ? { reason } : {}) },
+    }),
+  adminVerifyGstin: (id) =>
+    request(`/api/admin/companies/${encodeURIComponent(id)}/gst-verification`, { method: "POST", body: {} }),
+  adminManualGstVerification: (id, details) =>
+    request(`/api/admin/companies/${encodeURIComponent(id)}/gst-verification/manual`, { method: "POST", body: details }),
+  adminGstVerificationHistory: (id) =>
+    request(`/api/admin/companies/${encodeURIComponent(id)}/gst-verification/history`),
+  adminGstCertificateUrl: (id) => `/api/admin/companies/${encodeURIComponent(id)}/gst-certificate`,
   // Product pricing review: a company submission only becomes public after
   // the admin approves it (optionally setting the Clisus additional amount).
   // Money leaves here in rupees; the server stores paise.

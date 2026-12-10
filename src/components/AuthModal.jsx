@@ -145,7 +145,8 @@ export default function AuthModal({ open, onClose, onSuccess, reason = null, ini
         if (!form.gstCertificate) return setError("GST certificate is required to register a company");
         const d = await register({
           name: form.name, email: form.email, password: form.password,
-          gstin: form.gstin, phone: form.phone, city: form.city, sector: form.sector, about: form.about,
+          gstin: form.gstin, gstLegalName: form.gstLegalName, gstTradeName: form.gstTradeName,
+          gstAddress: form.gstAddress, phone: form.phone, city: form.city, sector: form.sector, about: form.about,
           gstCertificate: form.gstCertificate,
         });
         if (d?.requiresOtp) {
@@ -541,6 +542,20 @@ export default function AuthModal({ open, onClose, onSuccess, reason = null, ini
                       <input maxLength={15} value={form.gstin || ""} onChange={set("gstin")} placeholder="27ABCDE1234F1Z5" className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-[13.5px] outline-none transition focus:border-slate-400 focus:ring-4 focus:ring-slate-100" />
                     </label>
                   </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className={labelCls}>
+                      Legal business name
+                      <input maxLength={200} value={form.gstLegalName || ""} onChange={set("gstLegalName")} placeholder="As registered with GST" className={inputCls} />
+                    </label>
+                    <label className={labelCls}>
+                      Trade name (optional)
+                      <input maxLength={200} value={form.gstTradeName || ""} onChange={set("gstTradeName")} placeholder="If different" className={inputCls} />
+                    </label>
+                  </div>
+                  <label className={labelCls}>
+                    Registered business address (optional)
+                    <textarea maxLength={1000} value={form.gstAddress || ""} onChange={set("gstAddress")} className={`${inputCls} min-h-[68px] resize-y`} />
+                  </label>
                   {/* min-w-0: without it this grid item's min-content width (the
                       nowrap placeholder text) is ~524px and blows the form out
                       horizontally on phones — the label can then shrink and

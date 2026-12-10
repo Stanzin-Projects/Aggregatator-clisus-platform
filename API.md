@@ -46,8 +46,11 @@ Guard semantics (verified by `tests/authz.test.js`):
   immediately, even while an old session cookie is still valid.
 - `requireAdmin` additionally requires `role = 'admin'` (**403** otherwise). It never
   accepts a role or user id from the request body.
-- `requireSeller` (product listings) requires `role = 'company'` **and** `verified = 1`:
-  buyers shop, admins decide, neither may list products.
+- Seller listing, order-receiving, and RFQ actions require `role = 'company'`, an
+  approved company decision, and a current successful active GST verification
+  (`verified` or `manual_verified`) with an uploaded certificate. Legacy `verified = 1`
+  alone is not sufficient; existing sellers must complete GST review before selling.
+  Buyers shop, admins decide, neither may list products.
 - Ownership is checked on the row query itself (`WHERE … company_id = $session`); a
   foreign row answers **404**, never 403.
 - Registration ignores any `role` in the body; `admin` is never assignable by a client.
@@ -74,7 +77,7 @@ Plus **account lockout**: 5 consecutive wrong passwords ⇒ 15-minute lock (429)
 
 | Method | Path | Guard | Purpose |
 |---|---|---|---|
-| POST | `/api/auth/register` | rateLimit + CSRF | Create company account. `{ name, email, password, gstin?, phone?, city?, sector?, about? }` → 201 `{ company }`; with OTP on, returns a `challengeId` instead of a session |
+| POST | `/api/auth/register` | rateLimit + CSRF | Create company account. `{ name, email, password, gstin?, gstLegalName?, gstTradeName?, gstAddress?, phone?, city?, sector?, about?, gstCertificate }` → 201 `{ company }`; seller GSTIN format is validated but not treated as proof; certificate upload remains required. With OTP on, returns a `challengeId` instead of a session |
 | POST | `/api/auth/login` | loginLimiter + CSRF | `{ email, password }` → `{ company }` or `{ challengeId }` when OTP is enabled |
 | POST | `/api/auth/mfa/verify` | otpVerifyLimiter + CSRF | `{ challengeId, code }` → creates the session |
 | POST | `/api/auth/otp/resend` | otpResendLimiter + CSRF | `{ challengeId }` → new code (cooldown enforced) |
@@ -90,7 +93,9 @@ Plus **account lockout**: 5 consecutive wrong passwords ⇒ 15-minute lock (429)
 | POST | `/api/account/2fa/enable` | auth + CSRF | Starts enrolment; returns the code sent to the account email |
 | POST | `/api/account/2fa/confirm` | auth + CSRF | `{ code }` → `two_fa_enabled = 1` |
 | POST | `/api/account/2fa/disable` | auth + CSRF | `{ password }` → re-verifies password, disables 2FA |
-| PUT | `/api/account/profile` | auth + CSRF | Profile photo and details for **any role** (admin/company/buyer). Body: `{ name?, phone?, city?, sector?, about?, avatar? }`; `avatar` is a data URL/base64 upload (JPG/PNG/WebP, ≤2 MB), `null`/`""` removes it, omitted keeps it. → `{ ok, company }` (the caller's `publicCompany`). Writes only the session's own row; **400** on a bad name/phone/image |
+| PUT | `/api/account/profile` | auth + CSRF | Profile photo and details for **any role**. Company GST fields: `{ gstin?, gstLegalName?, gstTradeName?, gstAddress? }`; changing GST identity resets GST verification and approval. `avatar` is a data URL/base64 upload (JPG/PNG/WebP, ≤2 MB), `null`/`""` removes it, omitted keeps it. → `{ ok, company }`. Writes only the session's own row; **400** on malformed GSTIN/name/phone/image |
+| GET | `/api/account/gst-certificate` | auth | Streams the caller's private certificate with `Cache-Control: no-store`; foreign/absent certificates return **404** |
+| PUT | `/api/account/gst-certificate` | auth + CSRF | Replaces the caller's private GST certificate (PDF/JPG/PNG/WebP, ≤4 MB). A replacement resets GST verification and company approval |
 | POST | `/api/account/password` | auth + CSRF + rate limit | `{ currentPassword, newPassword }` → `{ ok, hasPassword: true }`. Requires the current password unless the account is Google-only (then the live session is the proof and a first password is set: `auth_provider` becomes `both`). **401** wrong current password, **400** weak/reused password. Every **other** session is deleted; the calling session stays. |
 
 ### Account deletion (company + buyer, admin-approved)
@@ -240,14 +245,19 @@ unaffected and the push endpoints report `disabled`/`503`. The service worker is
 
 | Method | Path | Guard | Purpose |
 |---|---|---|---|
-| GET | `/api/admin/companies` | admin | Seller directory: every account whose role is neither `admin` nor `buyer` (buyers have their own list), with `productCount`, `approvedProductCount`, `pendingProductCount`, `orderCount` (orders containing its items) and the owner-maintained `phone`, `city`, `sector`, `about` and `avatarUrl` (profile photo path from `PUT /api/account/profile`) so the console shows who registered |
+| GET | `/api/admin/companies` | admin | Seller directory with contact details, submitted GST identity, document/verification/approval states, normalized official GST data, match results, verification timestamp/method, certificate-present flag, product counts and order count |
 | GET | `/api/admin/buyers` | admin | Buyer directory: every `role = 'buyer'` account with `orderCount`, `totalSpent` (₹, cancelled orders excluded), `deliveredCount`, `cancelledCount`, `lastOrderAt` (ms, `null` before the first order) plus contact details and join date, newest first |
 | GET | `/api/admin/notifications` | admin | `{ unreadCount, pending, recent[], pendingProducts, recentProducts[] }` — `unreadCount` drives the bell badge; `pending*` are **both** review queues used by the admin panel |
 | GET | `/api/admin/notifications/feed` | admin | Paginated bell feed: `?offset=&limit=` (default 10, max 50) → `{ items[], total, hasMore }`, newest first. Each item: `{ id, type, title, body, entityType, entityId, companyId, read, readAt, createdAt }`. Client types: `company_registration`, `product_submitted`, `product_resubmitted`, `rfq_posted`, `order_placed` |
 | POST | `/api/admin/notifications/read` | admin + CSRF | Marks every unread row read (called when the bell is opened) → `{ ok, marked }` |
 | DELETE | `/api/admin/notifications/:nid` | admin + CSRF | Deletes one of **this admin's** notifications → `{ ok }`; 404 for a foreign/unknown id |
 | DELETE | `/api/admin/notifications` | admin + CSRF | Clears the whole feed → `{ ok, removed }` |
-| POST | `/api/admin/companies/:cid/verify` | admin + CSRF | `{ verified, suspended }` → sets the badge / kill-switch and notifies the company on a real transition (`company_approved` when accepted, `account_alert` when revoked or returned to review). 404 for admin accounts |
+| GET | `/api/admin/companies/:cid/gst-certificate` | admin | Streams the private certificate to an authenticated admin with `Cache-Control: no-store`; no public certificate URL is exposed |
+| POST | `/api/admin/companies/:cid/gst-verification` | admin + CSRF | Backend GSTIN lookup → `{ verification }` with `status: verified \| invalid \| inactive \| unavailable \| mismatch`, `method: automatic`, normalized official names/address/registration date where available, and field-level `matches`. `unavailable` is stored/audited and never treated as success. Does not approve the company |
+| POST | `/api/admin/companies/:cid/gst-verification/manual` | admin + CSRF | `{ outcome: verified \| invalid \| inactive \| mismatch, officialGstin?, legalName?, tradeName?, address?, registrationDate?, notes, reason? }` → `{ verification }`, `method: manual`, admin actor ID and timestamp recorded. A successful outcome must include the official GSTIN and legal name; mismatches are stored as `mismatch`. Notes are required; unsuccessful outcomes require a reason |
+| GET | `/api/admin/companies/:cid/gst-verification/history` | admin | Up to 100 audit events, newest first, including lookup/manual results, actor, notes, rejection reasons, and approval decisions. Unknown/non-company IDs return **404** |
+| POST | `/api/admin/companies/:cid/decision` | admin + CSRF | `{ action: approved \| rejected \| correction_requested \| pending, reason? }`. Approval requires an uploaded certificate, a valid-format GSTIN, a current successful active GST verification and no recorded mismatch. Rejection/correction request requires a reason. Every decision is audited |
+| POST | `/api/admin/companies/:cid/verify` | admin + CSRF | Backwards-compatible approval action `{ verified, suspended, reason? }`. `{verified:true}` is subject to the same current GST verification and uploaded-certificate requirements as `/decision`; every outcome is audited |
 | GET | `/api/admin/products` | admin | All company products, **pending first**, with cost / selling / Clisus amount / final price + approval state |
 | GET | `/api/admin/products/:pid` | admin | One product (full pricing DTO) + `history[]` — its `product_price_history` entries, newest first. 404 for unknown ids |
 | POST | `/api/admin/products/:pid/review` | admin + CSRF | `{ status: 'approved' \| 'rejected', clisusAdditionalAmount? }` (rupees ≥ 0). Approval stamps `approved_by/at`, sets `final = selling + amount` and publishes the listing; a price change is logged as `admin_review`. **400** on a bad status/amount |
@@ -264,18 +274,20 @@ unaffected and the push endpoints report `disabled`/`503`. The service worker is
 
 ## 5. Response DTOs
 
-`companyOut` (public): `id, name, email, role, verified, suspended?, city?, sector?, createdAt…`
+`companyOut` (authenticated owner/session DTO, not the public catalogue): `id, name, email, role, verified, suspended?, city?, sector?, submitted GST details, document/GST/approval statuses, createdAt…`
 **Roles:** `admin` (platform) · `company` (a seller — the only role that may list
 products; product mutations return **403** for anyone else) · `buyer` (shopper —
 created at checkout with `kind: "buyer"`, no GST certificate, cannot list).
 
-**Company approval flow:** a freshly registered company starts **pending**
-(`verified = 0, suspended = 0`). While pending, every product mutation returns
-**403** with an "awaiting admin approval" message and the event lands in the
-admin's notification feed (header bell + chime). `POST …/verify` with
-`{verified:true}` **accepts** it
-(listing opens, verified badge granted); `{verified:false, suspended:true}`
-**rejects/revokes** it (suspended: login blocked, products hidden) until restored.
+**Company approval flow:** a new company starts with independent document (`uploaded`),
+GST (`pending`) and company approval (`pending`) states. A successful automatic or
+manual GST lookup does not approve the company. An admin can approve only after an
+uploaded certificate, an active successful GST verification and no mismatches. Selling
+also requires the approved company state and active GST verification; legacy `verified`
+alone does not grant product publishing, order receiving, or seller RFQ access. Rejection
+or a correction request keeps selling access closed. Company changes to GSTIN,
+legal/trade name, address or certificate reset verification and approval. `verified`
+remains a compatibility flag for the approved company state.
 **Never** includes `password_hash`, `otp_hash`, `token_hash`, `google_sub`, lock fields.
 `productOut` (public): `id, companyId, companyName, companyCity, companyVerified, name,
 category, price (₹ — the **approved final price**), priceDisplay, moq (legacy — always `1`,
@@ -305,6 +317,15 @@ clisusAdditionalAmount, changedBy, changedByName, changeType, createdAt`.
 |---|---|---|
 | SMTP (nodemailer) or Resend | Send OTP email | Throws ⇒ login fails safely with 401/500-path; **the code is never logged or returned** |
 | `https://www.googleapis.com/oauth2/v3/certs` | JWKS fetch (cached 1 h) | Unreachable ⇒ Google sign-in returns 401; other routes unaffected |
+| Authorized GST verification API | HTTPS GET with `?gstin=` and server-only Bearer key | 8s default timeout; network/HTTP/incomplete response ⇒ `unavailable`, audited, no approval. Provider response must use the normalized shape below; provider-specific payloads require a server adapter. |
+
+GST provider normalized success JSON:
+`{ "gstin": "15 chars", "legalName": "registered name", "tradeName": "optional", "address": "optional", "registrationDate": "optional", "status": "active|registered|cancelled|canceled|inactive|suspended" }`.
+For an explicit no-registration result, return `{ "gstin": "queried GSTIN", "status": "invalid" }`.
+Configure only an authorized provider. `GST_VERIFICATION_API_URL` must be HTTPS and
+`GST_VERIFICATION_API_KEY` stays in the backend environment. Without both, the API reports
+unavailable and the admin must use the official taxpayer search link; format validation
+alone never verifies a registration.
 
 No inbound webhooks exist. The client loads Google Identity Services when configured and
 Google Fonts for typography; the CSP allowlists these origins.
@@ -315,7 +336,8 @@ Google Fonts for typography; the CSP allowlists these origins.
 `OTP_ENABLED`, `OTP_RESEND_COOLDOWN_MS`, `OTP_RESEND_ACCOUNT_MAX`, `RATE_AUTH_MAX`,
 `RATE_LOGIN_MAX`, `RATE_OTP_VERIFY_MAX`, `RATE_OTP_RESEND_MAX`, `SMTP_HOST`,
 `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `EMAIL_FROM`/`MAIL_FROM`,
-`RESEND_API_KEY`, `GOOGLE_CLIENT_ID`.
+`RESEND_API_KEY`, `GOOGLE_CLIENT_ID`, `GST_VERIFICATION_API_URL`,
+`GST_VERIFICATION_API_KEY`, `GST_VERIFICATION_TIMEOUT_MS` (optional; defaults to 8000).
 
 Rules: values live in `.env` (gitignored) only; **never** return them in a response, log
 them, or embed them in the client bundle. Production startup requires explicit
@@ -326,6 +348,9 @@ no application fallback for the admin password.
 
 - PII (email, phone, GSTIN) is returned only to the owning session or an admin; the
   public feed exposes `companyName`, `companyCity`, `companyVerified` only.
+- GST official details and verification history are admin-only; company certificates
+  remain outside public uploads and stream only to the owner or an authenticated admin
+  session, with `Cache-Control: no-store` and no public URL.
 - Failed logins return one generic message ("Incorrect email or password") — no user
   enumeration; lockout is the only differentiated response (429 with minutes remaining).
 - OTP material is never echoed: only `challengeId`s cross the wire.

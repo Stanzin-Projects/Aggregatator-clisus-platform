@@ -23,6 +23,7 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import request from "supertest";
 import { Pool } from "pg";
 import { app, pool, resetRateLimits, scryptHash } from "../server/index.js";
+import { approveGstCompanyFixture } from "./gst-test-helpers.js";
 
 // Signup signs the account in immediately in this suite (no emailed OTP).
 process.env.OTP_ENABLED = "0";
@@ -170,9 +171,8 @@ describe("notification creation", () => {
   it("notifies every admin when a company submits a product", async () => {
     const admin = await newAdmin();
     const { client } = await registerCompany();
-    await pool.query("UPDATE companies SET verified = 1 WHERE email = $1", [
-      (await client.get("/api/auth/me")).body.company.email,
-    ]);
+    const company = (await client.get("/api/auth/me")).body.company;
+    await approveGstCompanyFixture(pool, company.id);
     // Registration itself notified — start this assertion from an empty feed.
     await pool.query("DELETE FROM notifications");
 

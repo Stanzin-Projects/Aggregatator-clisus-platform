@@ -16,6 +16,7 @@ import crypto from "node:crypto";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import request from "supertest";
 import { app, pool, resetRateLimits, scryptHash } from "../server/index.js";
+import { approveGstCompanyFixture } from "./gst-test-helpers.js";
 
 // tests/setup.js points DATABASE_URL at the throwaway `clisus_test` database
 // and applies the real schema, so this suite only needs its own accounts.
@@ -65,7 +66,7 @@ async function newAccount(label = "Seller") {
   await c.get("/api/auth/me");
   const r = await c.post("/api/auth/register", REG(label));
   expect(r.status).toBe(201);
-  await pool.query("UPDATE companies SET verified = 1 WHERE id = $1", [r.body.company.id]);
+  await approveGstCompanyFixture(pool, r.body.company.id);
   return { client: c, company: r.body.company };
 }
 

@@ -26,6 +26,7 @@ import { getMailer } from "./email.js";
 import { createNotificationService, prefsOut } from "./notifications.js";
 import { createPushService } from "./push.js";
 import { emitToUser, initRealtime } from "./realtime.js";
+import { compareGstDetails, createGstVerificationProvider, isValidGstinFormat, verifyGstin } from "./gst-verification.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -536,6 +537,9 @@ app.post("/api/auth/register", rateLimit, requireCsrf, async (req, res) => {
   const email = str(b.email, 254).toLowerCase();
   const password = typeof b.password === "string" ? b.password : "";
   const gstin = str(b.gstin, 15).toUpperCase() || null;
+  const gstLegalName = str(b.gstLegalName, 200) || null;
+  const gstTradeName = str(b.gstTradeName, 200) || null;
+  const gstAddress = str(b.gstAddress, 1000) || null;
   const phone = str(b.phone, 20) || null;
   const city = str(b.city, 80) || null;
   const sector = str(b.sector, 80) || null;
@@ -543,6 +547,9 @@ app.post("/api/auth/register", rateLimit, requireCsrf, async (req, res) => {
   const role = b.kind === "buyer" ? "buyer" : "company";
 
   if (!name) return res.status(400).json({ error: "Company name is required" });
+  if (role === "company" && gstin && !isValidGstinFormat(gstin)) {
+    return res.status(400).json({ error: "Enter a GSTIN in the valid format" });
+  }
   if (!EMAIL_RE.test(email)) return res.status(400).json({ error: "Enter a valid business email" });
   const probs = passwordProblems(password);
   if (probs.length) return res.status(400).json({ error: "Password needs " + probs.join(", ") });
@@ -562,13 +569,21 @@ app.post("/api/auth/register", rateLimit, requireCsrf, async (req, res) => {
   const otpOn = otpEnabled();
   const cid = id();
   const row = await q.get(
-    `INSERT INTO companies (id, name, email, password_hash, gstin, phone, city, sector, about, role, two_fa_enabled, created_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
-    cid, name, email, scryptHash(password), role === "company" ? gstin : null, phone, city, sector, about, role, otpOn ? 1 : 0, now()
+    `INSERT INTO companies
+       (id, name, email, password_hash, gstin, gst_legal_name, gst_trade_name, gst_address,
+        phone, city, sector, about, role, two_fa_enabled, created_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
+    cid, name, email, scryptHash(password), role === "company" ? gstin : null,
+    role === "company" ? gstLegalName : null, role === "company" ? gstTradeName : null,
+    role === "company" ? gstAddress : null, phone, city, sector, about, role, otpOn ? 1 : 0, now()
   );
   const gstMeta = gstCertificate ? await storeGstCertificate(cid, gstCertificate) : null;
-  if (gstMeta) await q.run("UPDATE companies SET gst_certificate = $1 WHERE id = $2", gstMeta, cid);
+  if (gstMeta) {
+    await q.run("UPDATE companies SET gst_certificate = $1, gst_document_status = 'uploaded' WHERE id = $2", gstMeta, cid);
+    await writeGstAudit({ companyId: cid, actorId: cid, eventType: "certificate_uploaded", status: "uploaded" });
+  }
   row.gst_certificate = gstMeta;
+  row.gst_document_status = gstMeta ? "uploaded" : "missing";
 
   if (role === "company") {
     await notifyAdmins({
@@ -895,6 +910,7 @@ async function writeAvatar(companyId, avatar) {
 app.put("/api/account/profile", requireAuth, requireCsrf, async (req, res) => {
   const body = req.body || {};
   const updates = {};
+  const gstChangedFields = [];
   if (body.name !== undefined) {
     const name = str(body.name, 120);
     if (!name || name.length < 2) return res.status(400).json({ error: "Name must be at least 2 characters" });
@@ -910,6 +926,29 @@ app.put("/api/account/profile", requireAuth, requireCsrf, async (req, res) => {
   if (body.city !== undefined) updates.city = str(body.city, 80) || null;
   if (body.sector !== undefined) updates.sector = str(body.sector, 80) || null;
   if (body.about !== undefined) updates.about = str(body.about, 1000) || null;
+  if (req.company.role === "company") {
+    const gstFields = [
+      ["gstin", "gstin", (value) => str(value, 15).toUpperCase() || null],
+      ["gstLegalName", "gst_legal_name", (value) => str(value, 200) || null],
+      ["gstTradeName", "gst_trade_name", (value) => str(value, 200) || null],
+      ["gstAddress", "gst_address", (value) => str(value, 1000) || null],
+    ];
+    for (const [bodyKey, column, normalize] of gstFields) {
+      if (body[bodyKey] === undefined) continue;
+      const value = normalize(body[bodyKey]);
+      if (column === "gstin" && value && !isValidGstinFormat(value)) {
+        return res.status(400).json({ error: "Enter a GSTIN in the valid format" });
+      }
+      if ((req.company[column] || null) !== value) {
+        updates[column] = value;
+        gstChangedFields.push(bodyKey);
+      }
+    }
+    if (body.name !== undefined && !req.company.gst_legal_name && !body.gstLegalName &&
+        str(body.name, 120) !== req.company.name) {
+      gstChangedFields.push("name");
+    }
+  }
   if (Object.prototype.hasOwnProperty.call(body, "avatar")) {
     if (body.avatar == null || body.avatar === "" || body.avatar === false) {
       const dir = path.join(UPLOADS_DIR, "avatars", req.company.id);
@@ -927,7 +966,27 @@ app.put("/api/account/profile", requireAuth, requireCsrf, async (req, res) => {
   const values = set.map((key) => updates[key]);
   // The id follows the dynamic field placeholders — binding it as $1 would
   // collide with the first SET column and make every save fail.
-  await q.run(`UPDATE companies SET ${fields} WHERE id = $${set.length + 1}`, ...values, req.company.id);
+  const invalidateGst = req.company.role === "company" && gstChangedFields.length > 0;
+  const invalidation = invalidateGst
+    ? `, verified = 0, company_approval_status = 'pending',
+         company_approval_reason = 'GST details changed; re-verification required',
+         company_approved_at = NULL, company_approved_by = NULL,
+         gst_document_status = CASE WHEN gst_certificate IS NULL THEN 'missing' ELSE 'uploaded' END,
+         gst_verification_status = 'pending', gst_verification_method = NULL,
+         gst_registration_status = NULL, gst_official_details = NULL, gst_match_results = NULL,
+         gst_verified_at = NULL, gst_verified_by = NULL, gst_verification_notes = NULL,
+         gst_rejection_reason = NULL`
+    : "";
+  await q.run(`UPDATE companies SET ${fields}${invalidation} WHERE id = $${set.length + 1}`, ...values, req.company.id);
+  if (invalidateGst) {
+    await writeGstAudit({
+      companyId: req.company.id,
+      actorId: req.company.id,
+      eventType: "gst_details_changed",
+      status: "pending",
+      notes: `Changed fields: ${gstChangedFields.join(", ")}`,
+    });
+  }
   const row = await q.get("SELECT * FROM companies WHERE id = $1", req.company.id);
   res.json({ ok: true, company: publicCompany(row) });
 });
@@ -1139,6 +1198,14 @@ function publicCompany(c) {
     name: c.name,
     email: c.email,
     gstin: c.gstin,
+    gstLegalName: c.gst_legal_name || null,
+    gstTradeName: c.gst_trade_name || null,
+    gstAddress: c.gst_address || null,
+    gstDocumentStatus: c.gst_document_status || (c.gst_certificate ? "uploaded" : "missing"),
+    gstVerificationStatus: c.gst_verification_status || "pending",
+    gstVerificationMethod: c.gst_verification_method || null,
+    gstVerifiedAt: c.gst_verified_at || null,
+    companyApprovalStatus: c.company_approval_status || (c.verified ? "approved" : "pending"),
     phone: c.phone,
     city: c.city,
     sector: c.sector,
@@ -1352,12 +1419,20 @@ async function requireAuth(req, res, next) {
 
 // Companies sell their own catalogue; the platform admin also runs listings of
 // its own, so both use these routes. Buyers can only shop.
+function companyCanSell(company) {
+  if (company.role === "admin") return !!company.verified;
+  return company.role === "company" && !!company.verified &&
+    company.company_approval_status === "approved" &&
+    ["verified", "manual_verified"].includes(company.gst_verification_status) &&
+    company.gst_registration_status === "active";
+}
+
 function requireSeller(req, res, next) {
   if (req.company.role === "buyer") {
     return res.status(403).json({ error: "Seller access only: buyer accounts cannot list products" });
   }
-  if (!req.company.verified) {
-    return res.status(403).json({ error: "Company is awaiting admin approval" });
+  if (!companyCanSell(req.company)) {
+    return res.status(403).json({ error: "Company must complete GST verification and admin approval before listing products" });
   }
   next();
 }
@@ -1407,6 +1482,64 @@ function validateProduct(b) {
 // stay OUTSIDE the public uploads tree — the certificate is only ever streamed
 // to its own owner or an admin, and its bytes never touch JSON.
 const GST_MAX_BYTES = 4 * 1024 * 1024;
+let gstVerificationProvider = null;
+function setGstVerificationProvider(provider) {
+  gstVerificationProvider = provider && typeof provider.lookup === "function" ? provider : null;
+}
+
+async function writeGstAudit({ companyId, actorId = null, eventType, method = null, status = null, notes = null, reason = null, result = null }) {
+  await q.run(
+    `INSERT INTO gst_verification_events
+       (id, company_id, actor_id, event_type, method, status, notes, reason, result_json, created_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+    id(), companyId, actorId, eventType, method, status, notes, reason, result, now()
+  );
+}
+
+function submittedGstDetails(company) {
+  return {
+    gstin: company.gstin,
+    name: company.name,
+    legalName: company.gst_legal_name,
+    tradeName: company.gst_trade_name,
+    address: company.gst_address,
+  };
+}
+
+async function saveGstVerification(company, actorId, result, { notes = null, reason = null, eventType = "gst_verification", verifiedBy = actorId } = {}) {
+  const verifiedAt = now();
+  const official = result.gstin ? {
+    gstin: result.gstin,
+    legalName: result.legalName,
+    tradeName: result.tradeName || null,
+    address: result.address || null,
+    registrationDate: result.registrationDate || null,
+  } : null;
+  await q.run(
+    `UPDATE companies
+        SET gst_verification_status = $1, gst_verification_method = $2,
+            gst_registration_status = $3, gst_official_details = $4,
+            gst_match_results = $5, gst_verified_at = $6, gst_verified_by = $7,
+            gst_verification_notes = $8, gst_rejection_reason = $9,
+            verified = 0, company_approval_status = 'pending',
+            company_approval_reason = 'GST verification updated; admin approval required',
+            company_approved_at = NULL, company_approved_by = NULL
+      WHERE id = $10`,
+    result.status, result.method, result.registrationStatus || null, official, result.matches || null,
+    verifiedAt, verifiedBy, notes, reason, company.id
+  );
+  await writeGstAudit({
+    companyId: company.id,
+    actorId,
+    eventType,
+    method: result.method,
+    status: result.status,
+    notes,
+    reason,
+    result,
+  });
+  return verifiedAt;
+}
 // Lazy: UPLOADS_DIR / IMAGE_MAGIC are declared further down (product photos)
 // and consts are not hoisted — resolve these at request time instead.
 const privateDir = () => path.join(path.dirname(UPLOADS_DIR), "private");
@@ -1447,8 +1580,9 @@ async function sendGstCertificate(res, companyId, meta) {
   if (!fs.existsSync(abs)) return false;
   res.set({
     "Content-Type": meta.type || "application/octet-stream",
-    "Content-Disposition": `attachment; filename="${String(meta.name || "gst-certificate").replace(/["\\]/g, "")}"`,
+    "Content-Disposition": `attachment; filename="${String(meta.name || "gst-certificate").replace(/["\\\r\n]/g, "")}"`,
     "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
   });
   res.sendFile(abs);
   return true;
@@ -1469,7 +1603,26 @@ app.put("/api/account/gst-certificate", requireAuth, requireCsrf, async (req, re
   if (gst.error) return res.status(400).json({ error: gst.error });
   if (!gst.value) return res.status(400).json({ error: "Attach a GST certificate (PDF, JPG, PNG or WebP)" });
   const meta = await storeGstCertificate(req.company.id, gst.value);
-  await q.run("UPDATE companies SET gst_certificate = $1 WHERE id = $2", meta, req.company.id);
+  await q.run(
+    `UPDATE companies
+        SET gst_certificate = $1, gst_document_status = 'uploaded',
+            verified = 0, company_approval_status = 'pending',
+            company_approval_reason = 'GST certificate changed; re-verification required',
+            company_approved_at = NULL, company_approved_by = NULL,
+            gst_verification_status = 'pending', gst_verification_method = NULL,
+            gst_registration_status = NULL, gst_official_details = NULL, gst_match_results = NULL,
+            gst_verified_at = NULL, gst_verified_by = NULL, gst_verification_notes = NULL,
+            gst_rejection_reason = NULL
+      WHERE id = $2`,
+    meta, req.company.id
+  );
+  await writeGstAudit({
+    companyId: req.company.id,
+    actorId: req.company.id,
+    eventType: "certificate_uploaded",
+    status: "uploaded",
+    notes: "Certificate replaced; GST verification and company approval reset.",
+  });
   res.json({ gstCertificate: { name: meta.name, type: meta.type } });
 });
 
@@ -1552,6 +1705,10 @@ app.get("/api/products", async (req, res) => {
     `SELECT p.*, c.name AS company_name, c.city AS company_city, c.verified AS company_verified
      FROM products p JOIN companies c ON c.id = p.company_id
      WHERE p.status = 'active' AND p.approval_status = 'approved' AND c.suspended = 0
+       AND ((c.role = 'admin' AND c.verified = 1) OR
+            (c.role = 'company' AND c.verified = 1 AND c.company_approval_status = 'approved'
+             AND c.gst_verification_status IN ('verified', 'manual_verified')
+             AND c.gst_registration_status = 'active'))
      ORDER BY p.created_at DESC LIMIT 500`
   );
   res.json({ products: rows.map(productOut) });
@@ -1749,6 +1906,10 @@ app.post("/api/orders", requireAuth, requireCsrf, async (req, res) => {
          JOIN companies c ON c.id = p.company_id
          WHERE p.id = $1 AND p.status = 'active'
            AND p.approval_status = 'approved' AND c.suspended = 0
+           AND ((c.role = 'admin' AND c.verified = 1) OR
+                (c.role = 'company' AND c.verified = 1 AND c.company_approval_status = 'approved'
+                 AND c.gst_verification_status IN ('verified', 'manual_verified')
+                 AND c.gst_registration_status = 'active'))
          FOR UPDATE OF p`,
         [productId]
       );
@@ -1980,6 +2141,10 @@ app.put("/api/orders/:oid/items", requireAuth, requireCsrf, async (req, res) => 
          FROM products p JOIN companies c ON c.id = p.company_id
          WHERE p.id = $1 AND p.status = 'active'
            AND p.approval_status = 'approved' AND c.suspended = 0
+           AND ((c.role = 'admin' AND c.verified = 1) OR
+                (c.role = 'company' AND c.verified = 1 AND c.company_approval_status = 'approved'
+                 AND c.gst_verification_status IN ('verified', 'manual_verified')
+                 AND c.gst_registration_status = 'active'))
          FOR UPDATE OF p`,
         [productId]
       );
@@ -2236,7 +2401,11 @@ app.post("/api/rfqs", requireAuth, requireCsrf, async (req, res) => {
   );
   const buyerName = req.company.name;
   const sellers = await q.all(
-    "SELECT id FROM companies WHERE role = 'company' AND verified = 1 AND suspended = 0 AND id <> $1",
+    `SELECT id FROM companies
+      WHERE role = 'company' AND verified = 1 AND suspended = 0
+        AND company_approval_status = 'approved'
+        AND gst_verification_status IN ('verified', 'manual_verified')
+        AND gst_registration_status = 'active' AND id <> $1`,
     req.company.id
   );
   // The buyer who posted it is not notified about their own enquiry — only
@@ -2374,6 +2543,9 @@ app.get("/api/my/quotations", requireAuth, async (req, res) => {
 function requireSellerDesk(req, res, next) {
   if (req.company.role === "buyer") {
     return res.status(403).json({ error: "Orders received are only for company accounts" });
+  }
+  if (!companyCanSell(req.company)) {
+    return res.status(403).json({ error: "Company must complete GST verification and admin approval before receiving orders" });
   }
   next();
 }
@@ -2943,7 +3115,14 @@ app.get("/api/admin/companies", requireAdmin, async (req, res) => {
   // Seller directory only: buyers are their own list (/api/admin/buyers), so
   // the two counts the console shows never overlap.
   const rows = await q.all(
-    `SELECT c.id, c.name, c.email, c.city, c.gstin, c.phone, c.sector, c.about, c.verified, c.suspended, c.created_at, c.avatar_url, c.gst_certificate,
+    `SELECT c.id, c.name, c.email, c.city, c.phone, c.sector, c.about,
+            c.gstin, c.gst_legal_name, c.gst_trade_name, c.gst_address,
+            c.gst_certificate, c.gst_document_status, c.gst_verification_status,
+            c.gst_verification_method, c.gst_registration_status, c.gst_official_details,
+            c.gst_match_results, c.gst_verified_at, c.gst_verified_by,
+            c.gst_verification_notes, c.gst_rejection_reason,
+            c.company_approval_status, c.company_approval_reason, c.company_approved_at,
+            c.verified, c.suspended, c.created_at, c.avatar_url,
             (SELECT COUNT(*)::int FROM products p WHERE p.company_id = c.id) AS product_count,
             (SELECT COUNT(*)::int FROM products p WHERE p.company_id = c.id AND p.approval_status = 'approved') AS approved_product_count,
             (SELECT COUNT(*)::int FROM products p WHERE p.company_id = c.id AND p.approval_status = 'pending') AS pending_product_count,
@@ -2960,6 +3139,22 @@ app.get("/api/admin/companies", requireAdmin, async (req, res) => {
       phone: r.phone,
       city: r.city,
       gstin: r.gstin,
+      gstLegalName: r.gst_legal_name,
+      gstTradeName: r.gst_trade_name,
+      gstAddress: r.gst_address,
+      gstDocumentStatus: r.gst_document_status || (r.gst_certificate ? "uploaded" : "missing"),
+      gstVerificationStatus: r.gst_verification_status || "pending",
+      gstVerificationMethod: r.gst_verification_method,
+      gstRegistrationStatus: r.gst_registration_status,
+      gstOfficialDetails: r.gst_official_details,
+      gstMatchResults: r.gst_match_results,
+      gstVerifiedAt: r.gst_verified_at,
+      gstVerifiedBy: r.gst_verified_by,
+      gstVerificationNotes: r.gst_verification_notes,
+      gstRejectionReason: r.gst_rejection_reason,
+      companyApprovalStatus: r.company_approval_status || (r.verified ? "approved" : "pending"),
+      companyApprovalReason: r.company_approval_reason,
+      companyApprovedAt: r.company_approved_at,
       sector: r.sector,
       about: r.about,
       verified: !!r.verified,
@@ -2971,8 +3166,100 @@ app.get("/api/admin/companies", requireAdmin, async (req, res) => {
       createdAt: r.created_at,
       avatarUrl: r.avatar_url,
       hasGstCertificate: !!r.gst_certificate,
+      gstCertificateName: r.gst_certificate?.name || null,
     })),
   });
+});
+
+app.get("/api/admin/companies/:cid/gst-verification/history", requireAdmin, async (req, res) => {
+  const company = await q.get("SELECT id FROM companies WHERE id = $1 AND role = 'company'", req.params.cid);
+  if (!company) return res.status(404).json({ error: "Company not found" });
+  const rows = await q.all(
+    `SELECT id, actor_id, event_type, method, status, notes, reason, result_json, created_at
+       FROM gst_verification_events
+      WHERE company_id = $1
+      ORDER BY created_at DESC
+      LIMIT 100`,
+    company.id
+  );
+  res.json({
+    history: rows.map((row) => ({
+      id: row.id,
+      actorId: row.actor_id,
+      eventType: row.event_type,
+      method: row.method,
+      status: row.status,
+      notes: row.notes,
+      reason: row.reason,
+      result: row.result_json,
+      createdAt: row.created_at,
+    })),
+  });
+});
+
+app.post("/api/admin/companies/:cid/gst-verification", requireAdmin, requireCsrf, async (req, res) => {
+  const company = await q.get(
+    `SELECT id, name, gstin, gst_legal_name, gst_trade_name, gst_address
+       FROM companies WHERE id = $1 AND role = 'company'`,
+    req.params.cid
+  );
+  if (!company) return res.status(404).json({ error: "Company not found" });
+  const result = await verifyGstin(
+    submittedGstDetails(company),
+    gstVerificationProvider || createGstVerificationProvider()
+  );
+  const verifiedAt = await saveGstVerification(company, req.company.id, result, {
+    verifiedBy: null,
+    reason: result.reason || null,
+  });
+  res.json({ verification: { ...result, verifiedAt, verifiedBy: null } });
+});
+
+app.post("/api/admin/companies/:cid/gst-verification/manual", requireAdmin, requireCsrf, async (req, res) => {
+  const company = await q.get(
+    `SELECT id, name, gstin, gst_legal_name, gst_trade_name, gst_address
+       FROM companies WHERE id = $1 AND role = 'company'`,
+    req.params.cid
+  );
+  if (!company) return res.status(404).json({ error: "Company not found" });
+  const outcome = str(req.body?.outcome, 20);
+  if (!["verified", "invalid", "inactive", "mismatch"].includes(outcome)) {
+    return res.status(400).json({ error: "Choose a valid manual verification outcome" });
+  }
+  const notes = str(req.body?.notes, 2000);
+  const reason = str(req.body?.reason, 1000) || null;
+  if (!notes) return res.status(400).json({ error: "Add notes about the official GST taxpayer search" });
+  if (outcome !== "verified" && !reason) {
+    return res.status(400).json({ error: "A rejection reason is required for an unsuccessful manual verification" });
+  }
+  const official = {
+    gstin: str(req.body?.officialGstin, 15).toUpperCase(),
+    legalName: str(req.body?.legalName, 200),
+    tradeName: str(req.body?.tradeName, 200) || null,
+    address: str(req.body?.address, 1000) || null,
+    registrationDate: str(req.body?.registrationDate, 40) || null,
+  };
+  if (outcome === "verified" && (!isValidGstinFormat(company.gstin) ||
+      !isValidGstinFormat(official.gstin) || !official.legalName)) {
+    return res.status(400).json({ error: "Record the GSTIN and legal name shown in the official taxpayer search" });
+  }
+  const comparison = compareGstDetails(submittedGstDetails(company), official);
+  const status = outcome === "verified" && comparison.hasMismatch ? "mismatch" : outcome === "verified" ? "manual_verified" : outcome;
+  const result = {
+    status,
+    method: "manual",
+    ...official,
+    registrationStatus: status === "manual_verified" ? "active" : status === "inactive" ? "inactive" : null,
+    matches: comparison.matches,
+    reason: status === "mismatch" ? reason || "Manually entered GST details do not match the submission" : reason,
+  };
+  const verifiedAt = await saveGstVerification(company, req.company.id, result, {
+    notes,
+    reason: result.reason,
+    verifiedBy: req.company.id,
+    eventType: "gst_manual_verification",
+  });
+  res.json({ verification: { ...result, verifiedAt, verifiedBy: req.company.id } });
 });
 
 // Buyer directory: every buyer account with the figures an operator checks on a
@@ -3011,20 +3298,42 @@ app.get("/api/admin/buyers", requireAdmin, async (req, res) => {
   });
 });
 
-// Trust state for a company:
-//   {verified:true}                 → badge it (verified=1, suspended=0)
-//   {verified:false, suspended:true} → revoke: hide all its products (suspended=1)
-//   {verified:false, suspended:false}→ restore to pending: visible, no badge yet
-app.post("/api/admin/companies/:cid/verify", requireAdmin, requireCsrf, async (req, res) => {
-  const target = await q.get("SELECT id, verified, suspended FROM companies WHERE id = $1 AND role != 'admin'", req.params.cid);
-  if (!target) return res.status(404).json({ error: "Company not found" });
-  const verified = req.body?.verified === true;
-  const suspended = req.body?.suspended === true;
-  const prevVerified = !!target.verified;
-  const prevSuspended = !!target.suspended;
-  await q.run("UPDATE companies SET verified = $1, suspended = $2 WHERE id = $3", verified ? 1 : 0, suspended ? 1 : 0, target.id);
-  const transitioned = prevVerified !== verified || prevSuspended !== suspended;
-  if (transitioned && verified && !suspended) {
+async function decideCompany(target, admin, action, reason) {
+  if (action === "approved") {
+    const matches = target.gst_match_results || {};
+    if (!target.gst_certificate || target.gst_document_status !== "uploaded") {
+      return { error: "A current GST certificate must be uploaded before approval", status: 409 };
+    }
+    if (!isValidGstinFormat(target.gstin)) return { error: "A valid-format GSTIN is required before approval", status: 409 };
+    if (!["verified", "manual_verified"].includes(target.gst_verification_status) ||
+        target.gst_registration_status !== "active" ||
+        Object.values(matches).some((value) => value === false)) {
+      return { error: "GST verification must confirm an active registration with no detail mismatches", status: 409 };
+    }
+  }
+  if (["rejected", "correction_requested"].includes(action) && !reason) {
+    return { error: "Provide a reason for this company decision", status: 400 };
+  }
+  const verified = action === "approved";
+  const suspended = action === "rejected";
+  const documentStatus = action === "correction_requested" ? "correction_requested" : target.gst_document_status;
+  await q.run(
+    `UPDATE companies
+        SET verified = $1, suspended = $2, company_approval_status = $3,
+            company_approval_reason = $4, company_approved_at = $5, company_approved_by = $6,
+            gst_document_status = $7
+      WHERE id = $8`,
+    verified ? 1 : 0, suspended ? 1 : 0, action, reason || null,
+    verified ? now() : null, verified ? admin.id : null, documentStatus, target.id
+  );
+  await writeGstAudit({
+    companyId: target.id,
+    actorId: admin.id,
+    eventType: "company_approval_decision",
+    status: action,
+    reason: reason || null,
+  });
+  if (verified) {
     await notifyCompany(target.id, {
       type: "company_approved",
       title: "Account approved",
@@ -3034,19 +3343,57 @@ app.post("/api/admin/companies/:cid/verify", requireAdmin, requireCsrf, async (r
       companyId: target.id,
       dedupeKey: `company_approved:${target.id}`,
     });
-  }
-  if (transitioned && (!verified || suspended)) {
+  } else {
     await notifyCompany(target.id, {
       type: "account_alert",
       title: "Account review update",
-      body: suspended ? "Your account has been suspended. Contact support for details." : "Your registration is still under review.",
+      body: action === "rejected"
+        ? `Your company was rejected. Reason: ${reason}`
+        : action === "correction_requested"
+          ? `Corrected GST details or documents are required. ${reason}`
+          : "Your registration is still under review.",
       entityType: "company",
       entityId: target.id,
       companyId: target.id,
-      dedupeKey: `account_alert:${target.id}:${verified ? 0 : 1}:${suspended ? 1 : 0}`,
+      dedupeKey: `account_alert:${target.id}:${action}:${now()}`,
     });
   }
-  res.json({ ok: true, verified, suspended });
+  return { verified, suspended, companyApprovalStatus: action };
+}
+
+app.post("/api/admin/companies/:cid/decision", requireAdmin, requireCsrf, async (req, res) => {
+  const action = str(req.body?.action, 30);
+  if (!["approved", "rejected", "correction_requested", "pending"].includes(action)) {
+    return res.status(400).json({ error: "Choose approve, reject, request corrections, or return to pending" });
+  }
+  const reason = str(req.body?.reason, 1000) || null;
+  const target = await q.get(
+    `SELECT id, gstin, gst_certificate, gst_document_status, gst_verification_status,
+            gst_registration_status, gst_match_results
+       FROM companies WHERE id = $1 AND role = 'company'`,
+    req.params.cid
+  );
+  if (!target) return res.status(404).json({ error: "Company not found" });
+  const decision = await decideCompany(target, req.company, action, reason);
+  if (decision.error) return res.status(decision.status).json({ error: decision.error });
+  res.json({ ok: true, ...decision });
+});
+
+app.post("/api/admin/companies/:cid/verify", requireAdmin, requireCsrf, async (req, res) => {
+  const verified = req.body?.verified === true;
+  const suspended = req.body?.suspended === true;
+  const action = verified ? "approved" : suspended ? "rejected" : "pending";
+  const target = await q.get(
+    `SELECT id, gstin, gst_certificate, gst_document_status, gst_verification_status,
+            gst_registration_status, gst_match_results
+       FROM companies WHERE id = $1 AND role = 'company'`,
+    req.params.cid
+  );
+  if (!target) return res.status(404).json({ error: "Company not found" });
+  const reason = str(req.body?.reason, 1000) || (action === "rejected" ? "Rejected by administrator" : null);
+  const decision = await decideCompany(target, req.company, action, reason);
+  if (decision.error) return res.status(decision.status).json({ error: decision.error });
+  res.json({ ok: true, verified: decision.verified, suspended: decision.suspended });
 });
 
 app.get("/api/admin/products", requireAdmin, async (req, res) => {
@@ -3492,6 +3839,6 @@ async function bootstrap() {
 // Tests import this module and drive `app` through supertest with no listener:
 // the harness creates its own database, applies the schema and injects a fake
 // mailer, so boot (schema + admin seed + listen) is skipped under Vitest.
-export { app, pool, scryptHash, setGoogleVerifier, pushService, notificationService };
+export { app, pool, scryptHash, setGoogleVerifier, setGstVerificationProvider, pushService, notificationService };
 
 if (!process.env.VITEST) bootstrap();

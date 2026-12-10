@@ -26,8 +26,18 @@ document and that file must stay in sync; a schema change requires both.
 | `email` | TEXT NOT NULL UNIQUE | Lowercased at write |
 | `password_hash` | TEXT NOT NULL | `scrypt$saltB64$hashB64` |
 | `gstin`, `phone`, `city`, `sector`, `about` | TEXT nullable | Seller profile (register payload) |
+| `gst_legal_name`, `gst_trade_name`, `gst_address` | TEXT nullable | Company-submitted GST identity details; edits reset GST verification and approval |
+| `gst_document_status` | TEXT NOT NULL DEFAULT `'missing'` | `missing` \| `uploaded` \| `correction_requested` |
+| `gst_verification_status` | TEXT NOT NULL DEFAULT `'pending'` | `pending` \| `verified` \| `manual_verified` \| `invalid` \| `inactive` \| `unavailable` \| `mismatch` |
+| `gst_verification_method`, `gst_registration_status` | TEXT nullable | `automatic` \| `manual`; provider registration state is `active` \| `inactive` |
+| `gst_official_details`, `gst_match_results` | JSONB nullable | Normalized official details and field match outcomes; only owner/admin endpoints expose GST details |
+| `gst_verified_at` | BIGINT nullable | epoch-ms last lookup/manual review time |
+| `gst_verified_by` | TEXT FK → `companies(id)` nullable | Admin actor for a manual review; `NULL` for automatic lookup |
+| `gst_verification_notes`, `gst_rejection_reason` | TEXT nullable | Manual audit notes / unsuccessful verification reason |
+| `company_approval_status` | TEXT NOT NULL DEFAULT `'pending'` | `pending` \| `approved` \| `rejected` \| `correction_requested`; separate from GST result and document status |
+| `company_approval_reason`, `company_approved_at`, `company_approved_by` | TEXT / BIGINT / FK nullable | Latest admin decision and actor |
 | `avatar_url` | TEXT nullable | Profile photo path (`/api/uploads/avatars/<company_id>/<file>`); the image itself is a file, never in the row. Editable by every role |
-| `verified` | SMALLINT NOT NULL DEFAULT 0 | Admin-granted badge |
+| `verified` | SMALLINT NOT NULL DEFAULT 0 | Legacy-compatible approval flag; changed only alongside an admin approval decision |
 | `suspended` | SMALLINT NOT NULL DEFAULT 0 | Kill-switch: hides all its products |
 | `failed_logins` | INTEGER NOT NULL DEFAULT 0 | Consecutive failures |
 | `locked_until` | BIGINT NOT NULL DEFAULT 0 | 5 failures ⇒ +15 min |
@@ -38,6 +48,23 @@ document and that file must stay in sync; a schema change requires both.
 | `otp_hash`, `otp_purpose`, `otp_expires_at`, `otp_attempts` | | **Account-2FA** state (enrolled authenticator-style flow) |
 
 Constraints: `UNIQUE(email)`; unique index `idx_companies_google_sub`.
+
+### `gst_verification_events` — append-only GST and company review audit
+| Column | Type | Notes |
+|---|---|---|
+| `id` | TEXT PK | UUID |
+| `company_id` | TEXT NOT NULL FK → `companies(id)` CASCADE | Company being reviewed |
+| `actor_id` | TEXT FK → `companies(id)` SET NULL | Admin for manual verification/approval; company for submitted-detail or upload changes |
+| `event_type`, `method`, `status` | TEXT | Lookup/manual verification, upload/detail change, or approval decision |
+| `notes`, `reason` | TEXT nullable | Admin notes and decision/rejection reason |
+| `result_json` | JSONB nullable | Normalized provider/manual result only; never credentials or raw provider payload |
+| `created_at` | BIGINT NOT NULL | epoch-ms |
+
+`idx_gst_verification_events_company(company_id, created_at DESC)` supports admin history. The
+idempotent schema backfills existing uploaded certificates and preserves prior admin approval
+decisions. A legacy approval alone does not grant selling access: seller access also requires an
+uploaded certificate and a current successful active GST verification. New approvals require
+those same conditions and no recorded mismatch.
 
 > **Duplication warning:** account-level OTP columns on `companies` coexist with the
 > per-challenge `otp_challenges` table (login codes). Both are in active use for
@@ -375,6 +402,7 @@ re-evaluate only when the feed exceeds ~10k rows. Do not pre-optimize.
 | OTP codes | Keyed HMAC only — never plaintext, never in logs (even dev) |
 | Google tokens | Verified then discarded; only `google_sub` retained |
 | `DATABASE_URL` / SMTP / Resend keys | `.env` only (gitignored); never echoed |
+| GST provider API key and GST identity details | Provider key remains server-only in `.env`; verification data is restricted to owner/admin routes |
 | Profile PII (email, phone, GSTIN) | Returned only to the owner or admin; public DTO exposes name/city/verified only |
 
 Backups of this database therefore contain hashes and HMACs, **not** recoverable

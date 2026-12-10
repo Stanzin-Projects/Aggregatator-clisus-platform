@@ -32,18 +32,23 @@ let baseUrl = null;
 
 const sha256 = (s) => crypto.createHash("sha256").update(s).digest("hex");
 
-const REG = (kind) => ({
-  name: `Notify Co ${++seq}`,
-  email: `notify${seq}@clisus-test.com`,
-  password: PW,
-  city: "Pune",
-  ...(kind ? { kind } : {}),
-  gstCertificate: {
-    name: "gst.pdf",
-    type: "application/pdf",
-    data: "data:application/pdf;base64," + Buffer.from("%PDF-1.4\n%%EOF\n").toString("base64"),
-  },
-});
+const REG = (kind) => {
+  const name = `Notify Co ${++seq}`;
+  return {
+    name,
+    email: `notify${seq}@clisus-test.com`,
+    password: PW,
+    city: "Pune",
+    gstin: "27ABCDE1234F1Z5",
+    gstLegalName: name,
+    ...(kind ? { kind } : {}),
+    gstCertificate: {
+      name: "gst.pdf",
+      type: "application/pdf",
+      data: "data:application/pdf;base64," + Buffer.from("%PDF-1.4\n%%EOF\n").toString("base64"),
+    },
+  };
+};
 
 function makeClient() {
   const jar = new Map();
@@ -95,7 +100,22 @@ async function newCompany({ verify = true } = {}) {
   const r = await c.post("/api/auth/register", REG());
   expect(r.status).toBe(201);
   const company = r.body.company;
-  if (verify) await pool.query("UPDATE companies SET verified = 1 WHERE id = $1", [company.id]);
+  if (verify) {
+    await pool.query(
+      `UPDATE companies
+          SET verified = 1, company_approval_status = 'approved',
+              gst_verification_status = 'manual_verified', gst_verification_method = 'manual',
+              gst_registration_status = 'active', gst_verified_at = $1,
+              gst_official_details = $2::jsonb, gst_match_results = $3::jsonb
+        WHERE id = $4`,
+      [
+        Date.now(),
+        JSON.stringify({ gstin: company.gstin, legalName: company.gstLegalName }),
+        JSON.stringify({ gstin: true, legalName: true, tradeName: null, address: null }),
+        company.id,
+      ]
+    );
+  }
   return { client: c, company };
 }
 
@@ -184,6 +204,19 @@ describe("business events → the right recipient", () => {
     const admin = await newAdmin();
     const { client, company } = await newCompany({ verify: false });
     expect((await client.get("/api/auth/me")).body.company.verified).toBe(false);
+    await pool.query(
+      `UPDATE companies
+          SET gst_verification_status = 'manual_verified', gst_verification_method = 'manual',
+              gst_registration_status = 'active', gst_verified_at = $1,
+              gst_official_details = $2::jsonb, gst_match_results = $3::jsonb
+        WHERE id = $4`,
+      [
+        Date.now(),
+        JSON.stringify({ gstin: company.gstin, legalName: company.gstLegalName }),
+        JSON.stringify({ gstin: true, legalName: true, tradeName: null, address: null }),
+        company.id,
+      ]
+    );
     const body = () => ({
       name: `Unlock Product ${++seq}`,
       category: "Environmental Health & Safety",

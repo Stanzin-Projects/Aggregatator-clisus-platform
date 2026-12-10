@@ -20,6 +20,7 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import request from "supertest";
 import { Pool } from "pg";
 import { app, pool, resetRateLimits, scryptHash } from "../server/index.js";
+import { approveGstCompanyFixture } from "./gst-test-helpers.js";
 
 // Signup signs the account in immediately in this suite (no emailed OTP).
 process.env.OTP_ENABLED = "0";
@@ -97,7 +98,7 @@ async function newClient() {
   expect(r.status).toBe(201);
   // This suite exercises an approved seller: admin acceptance is setup here,
   // not the behaviour under test (covered by the pending-approval test below).
-  await pool.query("UPDATE companies SET verified = 1 WHERE email = $1", [r.body.company.email]);
+  await approveGstCompanyFixture(pool, r.body.company.id);
   return c;
 }
 
@@ -183,7 +184,7 @@ describe("company approval gate (admin accept / reject)", () => {
     expect(blocked.body.error).toMatch(/approval/i);
 
     // admin accepts → the same session can list immediately
-    await pool.query("UPDATE companies SET verified = 1 WHERE email = $1", [reg.email]);
+    await approveGstCompanyFixture(pool, r.body.company.id);
     const ok = await c.post("/api/my/products", product());
     expect(ok.status).toBe(201);
 
